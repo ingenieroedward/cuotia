@@ -19,7 +19,7 @@ const FORM = { "Content-Type": "application/x-www-form-urlencoded" };
 /** Runs `fn` against a real server and always closes it, so a failed assertion can't leave the test run hanging. */
 async function withServer(fn, { empty = false, secure = false, pushSend, backupDir, extraConfig } = {}) {
   const ctx = empty ? { store: openStore(":memory:") } : twoConjuntos();
-  const config = { publicUrl: "http://localhost:3000", secureCookies: secure, masterKey: MASTER_KEY, setupToken: SETUP_TOKEN, ...(backupDir ? { backupDir } : {}), ...(extraConfig ?? {}) };
+  const config = { publicUrl: "http://localhost:3000", secureCookies: secure, masterKey: MASTER_KEY, setupToken: SETUP_TOKEN, closingDay: 0, ...(backupDir ? { backupDir } : {}), ...(extraConfig ?? {}) };
   if (!empty) {
     await ctx.store.users.create({ tenantId: ctx.a.id, email: "marta@ejemplo.com", passwordHash: await hashPassword("clave-de-marta") });
     await ctx.store.users.create({ tenantId: ctx.b.id, email: "luis@ejemplo.com", passwordHash: await hashPassword("clave-de-luis") });
@@ -559,7 +559,7 @@ test("CSV: descarga para Excel, con cabeceras correctas y sin fórmulas peligros
   assert.match(text, /"2026-11-03 10:22"/, "hora de Colombia");
   assert.match(text, /"'=HYPERLINK/, "una fórmula queda como texto");
   assert.doesNotMatch(text, /;"=HYPERLINK/);
-  assert.match(text, /"Sandra; Duque";"Bancolombia";"14";"Sandra Duque Arias";"Vigilancia noviembre 2026";"30000";"Asignado"/);
+  assert.ok(text.includes(`"Sandra; Duque";"Bancolombia";"14";"Sandra Duque Arias";"Vigilancia ${periodLabel(currentPeriod()).toLowerCase()}";"30000";"Asignado"`));
   assert.equal((await fetch(`${s.base}/panel/pagos.csv`, { redirect: "manual" })).status, 303, "exige sesión");
 }));
 
@@ -1170,7 +1170,7 @@ test("Resumen: elegir el mes, ver lo atrasado y registrar el pago desde la propi
   // Last month: banner, "Atrasada" for who still owes it, and a way back.
   const old = await get(`/panel?mes=${before}`);
   assert.match(old, /Estás viendo/);
-  assert.match(old, /href="\/panel">Volver a este mes/);
+  assert.match(old, /href="\/panel">Volver a /);
   assert.match(old, /Atrasada/);
   assert.match(old, /Pagado/);
   assert.ok(old.includes(`/panel/pagos/nuevo?casa=${s.a14.house.id}&amp;cuota=${due(s.a14.house.id, before).id}`), "se puede cobrar un mes atrasado desde su propia vista");
@@ -3486,3 +3486,28 @@ test("avisos del vecino: desactivar y probar nunca se bloquean por haber activad
   assert.match(await over.text(), /Espera un rato/);
   assert.equal((await call("baja", { endpoint: endpoint(200) })).status, 200, "y aun así se puede desactivar");
 }));
+
+test("Resumen y Cuentas siguen en el mes anterior los primeros días del mes (día de cierre)", async () => {
+  // closingDay 31 = always inside the window, 0 = never: the same month the clock says, independent of today's date.
+  const now = currentPeriod(), prev = shiftPeriod(now, -1);
+  await withServer(async ({ base, a }) => {
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const get = async (path) => (await fetch(`${base}${path}`, { headers: { cookie: login.cookie } })).text();
+    const home = await get("/panel");
+    assert.match(home, new RegExp(`<span class="mn-label">[\\s\\S]{0,600}?${periodLabel(prev)}`));
+    assert.match(home, new RegExp(`Sigues en ${periodLabel(prev)}`));
+    assert.match(home, new RegExp(`href="/panel\\?mes=${now}">Ver ${periodLabel(now)}`));
+    const cur = await get(`/panel?mes=${now}`);
+    assert.match(cur, /Estás viendo/);
+    assert.match(cur, new RegExp(`href="/panel">Volver a ${periodLabel(prev)}`));
+    const cuentas = await get("/panel/cuentas");
+    assert.match(cuentas, new RegExp(`<option value="${prev}" selected>`));
+    assert.doesNotMatch(cuentas, /Sigues en/);
+  }, { extraConfig: { closingDay: 31 } });
+  await withServer(async ({ base }) => {
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const home = await (await fetch(`${base}/panel`, { headers: { cookie: login.cookie } })).text();
+    assert.match(home, new RegExp(`<span class="mn-label">[\\s\\S]{0,600}?${periodLabel(now)}`));
+    assert.doesNotMatch(home, /Sigues en/);
+  });
+});

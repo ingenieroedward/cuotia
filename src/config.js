@@ -19,6 +19,8 @@ export function loadConfig(env = process.env) {
     port: Number(env.PORT ?? 3000),
     databasePath: env.DATABASE_PATH ?? "./data/cuotia.db",
     // Where the copies made before a destructive action are kept (same folder as `npm run admin -- respaldar`).
+    // Until this day of the month the panel still opens on the previous month (0 = always the current one).
+    closingDay: Math.min(28, Math.max(0, Number.parseInt(env.CLOSING_DAY ?? "10", 10) || 0)),
     backupDir: env.BACKUP_DIR ?? join(dirname(env.DATABASE_PATH ?? "./data/cuotia.db"), "backups"),
     publicUrl,
     secureCookies: publicUrl.startsWith("https://"),

@@ -43,6 +43,14 @@ export function currentPeriod(date = new Date()) {
   return `${get("year")}-${get("month")}`;
 }
 
+/** Until this day of the month the panel still opens on the previous month: that is when the last month's fees are still being paid and booked. */
+export const CLOSING_DAY = 10;
+/** The month the panel opens on: the previous one during the first `CLOSING_DAY` days, the current one afterwards. */
+export function homePeriod(date = new Date(), closingDay = CLOSING_DAY) {
+  const period = currentPeriod(date);
+  return bogotaDay(date) <= closingDay ? shiftPeriod(period, -1) : period;
+}
+
 /** The day of the month (1-31) it is right now in Colombia. */
 export function bogotaDay(date = new Date()) {
   return Number(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota", day: "numeric" }).format(date));

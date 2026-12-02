@@ -14,7 +14,7 @@ import { createNotifier } from "./notifier.js";
 import { createOperator } from "./operator.js";
 import { backupName, backupTo } from "./backup.js";
 import { EXPENSE_CATEGORIES } from "./store.js";
-import { MANUAL_LABELS, payMethodTitle, bogotaDateTime, csvCell, currentPeriod, lastPeriods, matchesSearch, parseHouseLines, paymentMedium, periodLabel, peso, shiftPeriod, slugify, whatsappNumber } from "./text.js";
+import { MANUAL_LABELS, payMethodTitle, bogotaDateTime, csvCell, currentPeriod, homePeriod, lastPeriods, matchesSearch, parseHouseLines, paymentMedium, periodLabel, peso, shiftPeriod, slugify, whatsappNumber } from "./text.js";
 import { AUDIT_ACTIONS } from "./audit.js";
 import { MESSAGES, MESSAGE_KEYS, validateTemplate } from "./messages.js";
 import { ALLOWED_ALGS, b64u, fromB64u, verifyAssertion, verifyRegistration } from "./webauthn.js";
@@ -744,6 +744,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
     const ledger = store.forTenant(s.tenant.id);
     const csrf = csrfToken(s.token);
     const period = currentPeriod();
+    const home = homePeriod(new Date(), config.closingDay ?? 10); // the month Resumen and Cuentas open on (the previous one while it is still being closed)
     // The encrypted personal links become `house.link` here, once per request, so the WhatsApp reminders of every page can carry them.
     const sealed = ledger.houses.sealedLinks();
     const pushCounts = ledger.housePush.counts();
@@ -771,7 +772,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
       const months = [...new Set([period, ...ledger.dues.periods()])].sort().reverse();
       const asked = url.searchParams.get("mes");
       // Any month up to 24 back can be opened, even one that was never generated (the page then offers to create it).
-      const selected = months.includes(asked) || validPastPeriod(asked) ? asked : period;
+      const selected = months.includes(asked) || validPastPeriod(asked) ? asked : home;
       return send(res, 200, panelPage({
         ...base,
         flash: flashOf(url.searchParams),
@@ -779,7 +780,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         dues: ledger.dues.listByPeriod(selected),
         unassigned: ledger.payments.listUnassigned(),
         proofs: ledger.proofs.listPending(),
-        houses, debts, current: period,
+        houses, debts, current: period, home,
         prevPeriod: validPastPeriod(shiftPeriod(selected, -1)) ? shiftPeriod(selected, -1) : null,
         nextPeriod: selected < period ? shiftPeriod(selected, 1) : null,
         addable: lastPeriods(period, 13).slice(1).filter((m) => !months.includes(m)).slice(0, 6),
@@ -880,7 +881,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
 
     if (method === "GET" && (path === "/panel/cuentas" || path === "/panel/cuentas.csv")) {
       const asked = url.searchParams.get("mes");
-      const month = validPastPeriod(asked) ? asked : period;
+      const month = validPastPeriod(asked) ? asked : home;
       const list = ledger.expenses.list({ period: month });
       if (path === "/panel/cuentas.csv") {
         const head = ["Fecha de pago", "Mes", "Categoría", "Descripción", "Valor (COP)", "Soporte", "Estado"];
@@ -892,7 +893,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
       let publicLink = null;
       try { const enc = store.tenants.publicTokenEnc(s.tenant.id); if (enc) publicLink = `${config.publicUrl}/t/${decryptSecret(enc, config.masterKey)}`; } catch { /* unreadable: shown as off */ }
       return send(res, 200, cuentasPage({
-        ...base, publicLink, flash: flashOf(url.searchParams), period: month, current: period, books: ledger.books(month), expenses: list,
+        ...base, publicLink, flash: flashOf(url.searchParams), period: month, current: period, home, books: ledger.books(month), expenses: list,
         categories: EXPENSE_CATEGORIES, today: bogotaDateTime(new Date().toISOString()).slice(0, 10),
         prev: validPastPeriod(shiftPeriod(month, -1)) ? shiftPeriod(month, -1) : null, next: month < period ? shiftPeriod(month, 1) : null,
       }));
