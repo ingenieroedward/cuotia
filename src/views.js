@@ -66,6 +66,9 @@ function pushHint(status) {
 
 /** Fixed messages the panel can show after an action. The query string only picks a key, never the text. */
 const FLASH = {
+  mescerrado: () => ({ kind: "ok", text: "Mes cerrado. Las cuotas que siguen sin pago quedaron como atrasadas." }),
+  mesabierto: () => ({ kind: "ok", text: "Mes reabierto: sus cuotas sin pago vuelven a verse como pendientes hasta el día de cierre." }),
+  mesbad: () => ({ kind: "err", text: "Ese mes ya no se puede abrir ni cerrar desde aquí." }),
   gen: (n) => ({ kind: "ok", text: n > 0 ? `Se crearon ${n} cuota${n === 1 ? "" : "s"} nueva${n === 1 ? "" : "s"}.` : "Las cuotas de este mes ya estaban creadas." }),
   asig: () => ({ kind: "ok", text: "Pago asignado y cuota marcada como pagada. Cuotia recordó el nombre." }),
   asigsin: () => ({ kind: "info", text: "Pago asignado, pero esa casa no tenía una cuota abierta por ese monto." }),
@@ -593,7 +596,7 @@ const panelHref = ({ mes, f, current }) => {
 };
 
 export function panelPage(args) {
-  const { tenant, user, csrf, flash, summary, dues, unassigned, proofs = [], houses, recent = [], filter = "", current, home = current, prevPeriod, nextPeriod, debts, addable = [] } = args;
+  const { tenant, user, csrf, flash, summary, dues, unassigned, proofs = [], houses, recent = [], filter = "", current, home = current, closing = null, prevPeriod, nextPeriod, debts, addable = [] } = args;
   const { groups, totals } = debts;
   const byHouse = new Map(groups.map((g) => [g.house.id, g]));
   const selected = summary.period;
@@ -632,8 +635,14 @@ export function panelPage(args) {
     </div>
   </header>
   ${flashBox(flash)}
-  ${selected !== home ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(selected)}. <a href="/panel">Volver a ${periodLabel(home)}</a></p>`
-    : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando y registrando esas cuotas. <a href="${panelHref({ mes: current, f: filter, current: home })}">Ver ${periodLabel(current)}</a></p>` : ""}
+  ${selected !== home ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(selected)}. <a href="/panel">Volver a ${periodLabel(home)}</a></p>
+      ${closing?.closed && closing.inWindow && selected === closing.prev ? html`<form method="post" action="/panel/mes/reabrir">${csrfField(csrf)}<input type="hidden" name="mes" value="${closing.prev}"><button class="btn ghost small" type="submit">Reabrir ${periodLabel(closing.prev).split(" ")[0].toLowerCase()}</button></form>` : ""}`
+    : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando y registrando esas cuotas. <a href="${panelHref({ mes: current, f: filter, current: home })}">Ver ${periodLabel(current)}</a></p>
+      <details class="undo"><summary>Ya registré todo: cerrar ${periodLabel(home).split(" ")[0].toLowerCase()}</summary>
+        <form method="post" action="/panel/mes/cerrar">${csrfField(csrf)}<input type="hidden" name="mes" value="${home}">
+          <p class="muted small">Las ${summary.pendingCount} cuota${summary.pendingCount === 1 ? "" : "s"} que siguen sin pago pasan a <b>atrasadas</b> y el Resumen abre en ${periodLabel(current)}. Puedes reabrirlo mientras dure el cierre.</p>
+          <button class="btn small" type="submit">Sí, cerrar ${periodLabel(home).split(" ")[0].toLowerCase()}</button>
+        </form></details>` : ""}
 
   ${showSteps
     ? html`<section class="card steps-card" aria-label="Primeros pasos">
@@ -907,7 +916,7 @@ export function casasPage(args) {
 
 /** Register a payment by hand. Step 1: who owes (a list you tap). Step 2: which months, how it was paid, when. */
 export function pagoManualPage(args) {
-  const { csrf, flash, debts, current, selected, proof = null, missing = [], preselect = [], all = false, today, q = "" } = args;
+  const { csrf, flash, debts, current, selected, proof = null, missing = [], preselect = [], all = false, today, paidOn = "", q = "" } = args;
   const monthButton = (m) => `+ ${monthName(m)}${m.slice(0, 4) === current.slice(0, 4) ? "" : ` ${m.slice(0, 4)}`}`;
   const methods = Object.entries(MANUAL_LABELS);
   const list = debts.groups.filter((g) => matchesSearch(q, `${g.house.code} ${g.house.residentName}`));
@@ -947,7 +956,7 @@ export function pagoManualPage(args) {
               <select name="medio" data-medio>${methods.map(([key, label]) => html`<option value="${key}"${key === "transfer" ? raw(" selected") : ""}>${label}</option>`)}</select>
             </label>
             <label data-banco>Banco o billetera <span class="muted small">(opcional)</span><input type="text" name="banco" maxlength="40" value="Nequi" list="bancos" autocomplete="off" placeholder="Nequi, Bancolombia…"><datalist id="bancos"><option value="Nequi"><option value="Bancolombia"><option value="Daviplata"><option value="Davivienda"><option value="Nu"><option value="Banco de Bogotá"></datalist></label>
-            <label>Fecha en que pagó<input type="date" name="fecha" value="${today}" max="${today}" required></label>
+            <label>Fecha en que pagó<input type="date" name="fecha" value="${paidOn && paidOn <= today ? paidOn : today}" max="${today}" required></label>
             <label>Nota <span class="muted small">(opcional)</span><input type="text" name="nota" maxlength="120" placeholder="Ej. lo trajo la esposa"></label>
           </div>
           <button class="btn" type="submit">Registrar pago</button>
@@ -1041,6 +1050,8 @@ function ajustesCards(args) {
       ${csrfField(csrf)}
       <label>Se empieza a pagar el día<input type="number" name="desde" min="1" max="28" inputmode="numeric" value="${tenant.openDay ?? ""}" placeholder="1"></label>
       <label>Último día para pagar<input type="number" name="hasta" min="1" max="28" inputmode="numeric" value="${tenant.dueDay ?? ""}" placeholder="10"></label>
+      <label>Mes anterior abierto hasta el día<input type="number" name="cierre" min="0" max="28" inputmode="numeric" value="${tenant.closingDay ?? ""}" placeholder="${tenant.closingDefault ?? 10}"></label>
+      <p class="muted small">Muchos vecinos pagan en los primeros días del mes la cuota del mes anterior. Hasta ese día, el Resumen y las Cuentas siguen en el mes anterior (mientras tenga cuotas sin pagar) y esas cuotas no se marcan como atrasadas. Vacío = el día habitual (${tenant.closingDefault ?? 10}). 0 = no usar esta función. Si ya registraste todo, puedes cerrar el mes antes desde el Resumen.</p>
       <button class="btn" type="submit">Guardar fechas</button>
     </form>
   </section>
@@ -1518,6 +1529,8 @@ export function cuentasPage(args) {
     : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando esas cuotas. <a href="/panel/cuentas?mes=${current}">Ver ${periodLabel(current)}</a></p>` : ""}
 
   ${booksHero(books, period)}
+  ${books.fromEarlierCents > 0 ? html`<p class="muted small">De lo recaudado en ${periodLabel(period).split(" ")[0].toLowerCase()}, ${peso(books.fromEarlierCents)} corresponden a cuotas de meses anteriores.</p>` : ""}
+  ${home !== current && period === home ? html`<p class="muted small">Todavía se pueden registrar pagos de ${periodLabel(period).split(" ")[0].toLowerCase()}: el recaudado puede subir.</p>` : ""}
 
   <section class="card">
     <div class="row wrap"><h2>Para compartir</h2></div>
@@ -2088,11 +2101,11 @@ const bogotaHour = (now = new Date()) => Number(new Intl.DateTimeFormat("en-GB",
  * (pay, or "ya pagué" to upload the proof), quick doors to their documents, their history, and the one-time phone setup
  * (install the app, turn on notifications) folded away so it doesn't push the useful things down.
  */
-export function residentPage({ tenant, house, dues, period, token, proofs = [], pushKey = "", pushOn = 0, day = bogotaDay(), hour = bogotaHour() }) {
+export function residentPage({ tenant, house, dues, period, token, proofs = [], pushKey = "", pushOn = 0, graceMonth = null, day = bogotaDay(), hour = bogotaHour() }) {
   const open = dues.filter((d) => d.period === period && d.status === "pending");
   const behind = dues.filter((d) => d.period < period && d.status === "pending");
   const windowText = paymentWindow(tenant, period);
-  const overdue = behind.length > 0 || (tenant.dueDay != null && open.length > 0 && day > tenant.dueDay);
+  const overdue = behind.some((d) => d.period !== graceMonth) || (tenant.dueDay != null && open.length > 0 && day > tenant.dueDay);
   const owed = [...open, ...behind];
   const total = owed.reduce((s, d) => s + d.amountCents, 0);
   const monthWord = periodLabel(period).split(" ")[0].toLowerCase();

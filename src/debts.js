@@ -8,9 +8,11 @@ import { bogotaDay, currentPeriod } from "./text.js";
  * "Overdue" (atrasada/vencida) means a due of a month before `period`, or this month's once the conjunto's last day to
  * pay (`dueDay`, optional) has gone by (`day` is today's day of the month). Without a `dueDay` this month's due is just
  * "pending" until the month ends. Every due in a group carries `late`.
+ * `graceMonth` (the previous month while the conjunto's closing window is open) is still "pending", not overdue: neighbours
+ * pay it in the first days of the new month. Once the window ends or the treasurer closes that month it becomes overdue.
  */
-export function groupDebts(pending, houses, period = currentPeriod(), { dueDay = null, day = bogotaDay() } = {}) {
-  const isLate = (p) => p < period || (dueDay != null && p === period && day > dueDay);
+export function groupDebts(pending, houses, period = currentPeriod(), { dueDay = null, day = bogotaDay(), graceMonth = null } = {}) {
+  const isLate = (p) => (p < period && p !== graceMonth) || (dueDay != null && p === period && day > dueDay);
   const byId = new Map(houses.map((h) => [h.id, h]));
   const groups = new Map();
   for (const due of pending) {
