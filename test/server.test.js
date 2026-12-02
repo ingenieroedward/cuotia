@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createApp } from "../src/app.js";
 import { encryptSecret, hashPassword, signPagoradarBody, totpCode, totpStep } from "../src/security.js";
-import { bogotaDateTime, currentPeriod, periodLabel, shiftPeriod } from "../src/text.js";
+import { bogotaDateTime, currentPeriod, homePeriod, periodLabel, shiftPeriod } from "../src/text.js";
 import { openStore } from "../src/store.js";
 import { qrSvg } from "../src/qr.js";
 import { paymentEvent, SECRET_A, SECRET_B, twoConjuntos } from "./fixtures.js";
@@ -3490,9 +3490,15 @@ test("avisos del vecino: desactivar y probar nunca se bloquean por haber activad
 test("Resumen y Cuentas siguen en el mes anterior los primeros días del mes (día de cierre)", async () => {
   // closingDay 31 = always inside the window, 0 = never: the same month the clock says, independent of today's date.
   const now = currentPeriod(), prev = shiftPeriod(now, -1);
-  await withServer(async ({ base, a }) => {
+  await withServer(async ({ base, a, store }) => {
     const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
     const get = async (path) => (await fetch(`${base}${path}`, { headers: { cookie: login.cookie } })).text();
+    // No unpaid fee in the previous month (a conjunto that just started): it opens on the current month, not on an empty one.
+    const fresh = await get("/panel");
+    assert.doesNotMatch(fresh, /Sigues en/);
+    assert.match(fresh, new RegExp(`<span class="mn-label">[\\s\\S]{0,600}?${periodLabel(now)}`));
+    const ledger = store.forTenant(a.id);
+    ledger.dues.generateForHouse(ledger.houses.list()[0].id, prev);
     const home = await get("/panel");
     assert.match(home, new RegExp(`<span class="mn-label">[\\s\\S]{0,600}?${periodLabel(prev)}`));
     assert.match(home, new RegExp(`Sigues en ${periodLabel(prev)}`));
@@ -3502,7 +3508,14 @@ test("Resumen y Cuentas siguen en el mes anterior los primeros días del mes (d�
     assert.match(cur, new RegExp(`href="/panel">Volver a ${periodLabel(prev)}`));
     const cuentas = await get("/panel/cuentas");
     assert.match(cuentas, new RegExp(`<option value="${prev}" selected>`));
-    assert.doesNotMatch(cuentas, /Sigues en/);
+    assert.match(cuentas, new RegExp(`Sigues en ${periodLabel(prev)}`));
+    // A bill of this month recorded during the window: after saving it the list must open on that month, not hide it.
+    const f = new FormData();
+    f.set("_csrf", await csrfOf(base, login.cookie, "/panel/cuentas"));
+    const today = bogotaDateTime(new Date().toISOString()).slice(0, 10);
+    for (const [k, v] of Object.entries({ descripcion: "Papelería", valor: "20000", categoria: "Otros", fecha: today, mes_gasto: now })) f.set(k, v);
+    const res = await fetch(`${base}/panel/gastos`, { method: "POST", body: f, redirect: "manual", headers: { cookie: login.cookie, origin: "http://localhost:3000" } });
+    assert.match(res.headers.get("location"), new RegExp(`mes=${now}&m=gastook`));
   }, { extraConfig: { closingDay: 31 } });
   await withServer(async ({ base }) => {
     const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
@@ -3510,4 +3523,14 @@ test("Resumen y Cuentas siguen en el mes anterior los primeros días del mes (d�
     assert.match(home, new RegExp(`<span class="mn-label">[\\s\\S]{0,600}?${periodLabel(now)}`));
     assert.doesNotMatch(home, /Sigues en/);
   });
+});
+
+test("homePeriod: la ventana de cierre en hora de Colombia", () => {
+  const at = (iso, closing) => homePeriod(new Date(iso), closing);
+  assert.equal(at("2026-12-10T12:00:00Z", 10), "2026-11");   // día 10: todavía noviembre
+  assert.equal(at("2026-12-11T12:00:00Z", 10), "2026-12");   // día 11: ya diciembre
+  assert.equal(at("2027-01-01T04:59:00Z", 10), "2026-12");   // 31 dic 23:59 en Colombia
+  assert.equal(at("2027-01-01T05:00:00Z", 10), "2026-12");   // 1 ene 00:00 en Colombia: ventana de cierre de diciembre
+  assert.equal(at("2027-01-11T05:00:00Z", 10), "2027-01");   // día 11 de enero
+  assert.equal(at("2026-12-01T12:00:00Z", 0), "2026-12");    // 0 = sin ventana
 });

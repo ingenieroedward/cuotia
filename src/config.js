@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { destinationsFromEnv } from "./offsite.js";
+import { CLOSING_DAY } from "./text.js";
 
 /** Reads the process configuration. Only what cannot live in the database comes from the environment (each conjunto's pagoradar secret does live there). */
 export function loadConfig(env = process.env) {
@@ -18,9 +19,9 @@ export function loadConfig(env = process.env) {
     backupKeep: Math.max(1, Number.parseInt(env.BACKUP_KEEP ?? "30", 10) || 30),
     port: Number(env.PORT ?? 3000),
     databasePath: env.DATABASE_PATH ?? "./data/cuotia.db",
+    // Until this day of the month the panel still opens on the previous month while it has unpaid fees (0 = always the current one).
+    closingDay: (() => { const n = Number.parseInt(env.CLOSING_DAY ?? "", 10); return Number.isFinite(n) ? Math.min(28, Math.max(0, n)) : CLOSING_DAY; })(),
     // Where the copies made before a destructive action are kept (same folder as `npm run admin -- respaldar`).
-    // Until this day of the month the panel still opens on the previous month (0 = always the current one).
-    closingDay: Math.min(28, Math.max(0, Number.parseInt(env.CLOSING_DAY ?? "10", 10) || 0)),
     backupDir: env.BACKUP_DIR ?? join(dirname(env.DATABASE_PATH ?? "./data/cuotia.db"), "backups"),
     publicUrl,
     secureCookies: publicUrl.startsWith("https://"),

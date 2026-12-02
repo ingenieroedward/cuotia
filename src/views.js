@@ -1514,7 +1514,8 @@ export function cuentasPage(args) {
     <div class="head-actions">${monthNav("/panel/cuentas", period, prev, next)}</div>
   </div>
   ${flashBox(flash)}
-  ${period !== current ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(period)}. <a href="/panel/cuentas">Volver a este mes</a></p>` : ""}
+  ${period !== home ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(period)}. <a href="/panel/cuentas">Volver a ${periodLabel(home)}</a></p>`
+    : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando esas cuotas. <a href="/panel/cuentas?mes=${current}">Ver ${periodLabel(current)}</a></p>` : ""}
 
   ${booksHero(books, period)}
 

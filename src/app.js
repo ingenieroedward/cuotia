@@ -14,7 +14,7 @@ import { createNotifier } from "./notifier.js";
 import { createOperator } from "./operator.js";
 import { backupName, backupTo } from "./backup.js";
 import { EXPENSE_CATEGORIES } from "./store.js";
-import { MANUAL_LABELS, payMethodTitle, bogotaDateTime, csvCell, currentPeriod, homePeriod, lastPeriods, matchesSearch, parseHouseLines, paymentMedium, periodLabel, peso, shiftPeriod, slugify, whatsappNumber } from "./text.js";
+import { MANUAL_LABELS, payMethodTitle, bogotaDateTime, csvCell, CLOSING_DAY, currentPeriod, homePeriod, lastPeriods, matchesSearch, parseHouseLines, paymentMedium, periodLabel, peso, shiftPeriod, slugify, whatsappNumber } from "./text.js";
 import { AUDIT_ACTIONS } from "./audit.js";
 import { MESSAGES, MESSAGE_KEYS, validateTemplate } from "./messages.js";
 import { ALLOWED_ALGS, b64u, fromB64u, verifyAssertion, verifyRegistration } from "./webauthn.js";
@@ -744,7 +744,6 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
     const ledger = store.forTenant(s.tenant.id);
     const csrf = csrfToken(s.token);
     const period = currentPeriod();
-    const home = homePeriod(new Date(), config.closingDay ?? 10); // the month Resumen and Cuentas open on (the previous one while it is still being closed)
     // The encrypted personal links become `house.link` here, once per request, so the WhatsApp reminders of every page can carry them.
     const sealed = ledger.houses.sealedLinks();
     const pushCounts = ledger.housePush.counts();
@@ -756,6 +755,10 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
     // Who owes what, across months: the sidebar badge, "Por cobrar", the dashboard and the payment form all read this.
     const groups = groupDebts(ledger.dues.listPending(), houses, period, { dueDay: s.tenant.dueDay });
     const debts = { groups, totals: debtTotals(groups) };
+    // The month Resumen and Cuentas open on: the previous one during the first days of the month, but only while it still has unpaid fees
+    // (a conjunto created on the 3rd, or one that is all paid up, has nothing to register there and opens on the current month).
+    const closing = homePeriod(new Date(), config.closingDay ?? CLOSING_DAY);
+    const home = closing !== period && groups.some((g) => g.dues.some((d) => d.period === closing)) ? closing : period;
     // What the sidebar and tab bar show on every page.
     const base = {
       // `payMethods`, `templates`, `sender` and `monthlyCents` are what the WhatsApp messages are built from.
@@ -940,7 +943,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
     if (method !== "POST") return send(res, 404, notFoundPage());
 
     // A new expense carries a file, so it is multipart; the form token travels as a field.
-    if (path === "/panel/gastos") return addExpense(req, res, s, ledger, period);
+    if (path === "/panel/gastos") return addExpense(req, res, s, ledger, home);
     if (path === "/panel/passkeys/opciones" || path === "/panel/passkeys/registrar") return passkeyApi(req, res, s, ledger, path);
 
     // Every state change: same origin AND the session's form token.
@@ -1111,7 +1114,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         const e = ledger.expenses.get(voidExpense[1]);
         ledger.expenses.void(voidExpense[1]);
         audit("gastos", `Anuló el gasto de ${peso(e?.amountCents ?? 0)}: ${e?.description ?? ""}`, { type: "gasto", id: voidExpense[1] });
-        return redirect(res, `/panel/cuentas?${e && e.period !== period ? `mes=${e.period}&` : ""}m=gastoanul`);
+        return redirect(res, `/panel/cuentas?${e && e.period !== home ? `mes=${e.period}&` : ""}m=gastoanul`);
       }
 
       if (path === "/panel/transparencia") {
@@ -1244,7 +1247,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         if (!validPastPeriod(asked)) return redirect(res, "/panel?m=mesbad");
         const created = ledger.dues.generate(asked);
         audit("cuotas", `Generó las cuotas de ${periodLabel(asked)} para todas las casas (${created} nuevas)`);
-        return redirect(res, `/panel?${asked === period ? "" : `mes=${asked}&`}m=gen&n=${created}`);
+        return redirect(res, `/panel?${asked === home ? "" : `mes=${asked}&`}m=gen&n=${created}`);
       }
 
       const assign = path.match(/^\/panel\/pagos\/(pg_[a-f0-9]+)\/asignar$/);
