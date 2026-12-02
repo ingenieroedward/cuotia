@@ -643,3 +643,31 @@ test("avisos a mano: el conteo de celulares y la marca de último aviso son de c
   A.houses.setActive(a14.house.id, false);
   assert.equal(A.housePush.counts().size, 0, "una casa dada de baja ya no cuenta");
 });
+
+test("cierre de mes: cerrar un mes en un conjunto no lo cierra en el otro, y empezar de cero lo borra solo en el suyo", () => {
+  const { A, B } = twoConjuntos();
+  A.closes.close("2026-11");
+  assert.deepEqual([...A.closes.list()], ["2026-11"]);
+  assert.equal(B.closes.list().size, 0);
+  B.closes.close("2026-11");
+  A.closes.reopen("2026-11");
+  assert.equal(A.closes.list().size, 0);
+  assert.deepEqual([...B.closes.list()], ["2026-11"], "reabrir en uno no toca al otro");
+  assert.throws(() => A.closes.close("noviembre"), /AAAA-MM/);
+  B.reset({ keepHouses: true });
+  assert.equal(B.closes.list().size, 0);
+});
+
+test("la cuota del mes de gracia no cuenta como atrasada y el resto sí (groupDebts)", async () => {
+  const { groupDebts } = await import("../src/debts.js");
+  const houses = [{ id: "h1", code: "01" }];
+  const pending = [{ houseId: "h1", period: "2026-11", amountCents: 3_000_000, conceptName: "Vigilancia" }, { houseId: "h1", period: "2026-12", amountCents: 3_000_000, conceptName: "Vigilancia" }];
+  const grace = groupDebts(pending, houses, "2026-12", { graceMonth: "2026-11", day: 3 });
+  assert.equal(grace[0].overdueCount, 0);
+  const closed = groupDebts(pending, houses, "2026-12", { day: 3 });
+  assert.equal(closed[0].overdueCount, 1);
+  assert.deepEqual(closed[0].lateMonths, ["2026-11"]);
+  // The grace never hides an older month.
+  const older = groupDebts([{ houseId: "h1", period: "2026-10", amountCents: 1, conceptName: "V" }, ...pending], houses, "2026-12", { graceMonth: "2026-11", day: 3 });
+  assert.deepEqual(older[0].lateMonths, ["2026-10"]);
+});

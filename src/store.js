@@ -373,6 +373,18 @@ const MIGRATIONS = [
   `
   ALTER TABLE houses ADD COLUMN last_push_at TEXT;
   `,
+  /* V25: closing of the month. closing_day = until which day of the month the previous month is still being paid and booked (NULL = the
+     server default, 0 = never); period_closes = the months the treasurer closed by hand before that day. */
+  `
+  ALTER TABLE tenants ADD COLUMN closing_day INTEGER;
+  CREATE TABLE period_closes (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    period TEXT NOT NULL,
+    closed_at TEXT NOT NULL,
+    closed_by TEXT,
+    PRIMARY KEY (tenant_id, period)
+  );
+  `,
 ];
 
 export const EXPENSE_CATEGORIES = ["Vigilancia", "Servicios públicos", "Mantenimiento", "Aseo y jardinería", "Papelería y administración", "Imprevistos", "Otros"];
@@ -385,7 +397,7 @@ const tenantRow = (r) => !r ? null : {
   id: r.id, slug: r.slug, name: r.name, payKey: r.pay_key, payHolder: r.pay_holder, createdAt: r.created_at ?? null,
   // The secret itself never travels in the DTO: views get only whether it is set.
   pagoradarConfigured: !!r.pagoradar_secret, pagoradarLastAt: r.pagoradar_last_at,
-  openDay: r.open_day ?? null, dueDay: r.due_day ?? null,
+  openDay: r.open_day ?? null, dueDay: r.due_day ?? null, closingDay: r.closing_day ?? null,
   // What residents are told: payments confirmed by the bank, or registered by the treasurer.
   payMode: r.pay_mode ?? (r.pagoradar_secret ? "auto" : "manual"),
   openingCents: Number(r.opening_cents ?? 0), showAccounts: !!r.show_accounts, publicOn: !!r.public_token_hash, signupOn: !!r.signup_token_hash,
@@ -471,7 +483,7 @@ export function openStore(path = ":memory:") {
     /** The Bre-B key and holder residents see. Empty means "not set". */
     setAccounts: (id, { openingCents, showAccounts }) => void db.prepare("UPDATE tenants SET opening_cents = ?, show_accounts = ? WHERE id = ?").run(openingCents, showAccounts ? 1 : 0, id),
     setPayMode: (id, mode) => void db.prepare("UPDATE tenants SET pay_mode = ? WHERE id = ?").run(mode === "auto" || mode === "manual" ? mode : null, id),
-    setDates: (id, { openDay, dueDay }) => void db.prepare("UPDATE tenants SET open_day = ?, due_day = ? WHERE id = ?").run(openDay ?? null, dueDay ?? null, id),
+    setDates: (id, { openDay, dueDay, closingDay }) => void db.prepare("UPDATE tenants SET open_day = ?, due_day = ?, closing_day = ? WHERE id = ?").run(openDay ?? null, dueDay ?? null, closingDay ?? null, id),
     setPayment: (id, { payKey, payHolder }) => void db.prepare("UPDATE tenants SET pay_key = ?, pay_holder = ? WHERE id = ?").run(String(payKey ?? "").trim() || null, String(payHolder ?? "").trim() || null, id),
     /** A correctly signed event arrived (even a test one): the panel shows the connection as alive. */
     touchPagoradar: (id) => void db.prepare("UPDATE tenants SET pagoradar_last_at = ? WHERE id = ?").run(nowIso(), id),
@@ -1225,6 +1237,7 @@ export function openStore(path = ":memory:") {
         const gone = resetPreview();
         const del = (table, extra = "") => db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?${extra}`).run(tenantId);
         del("reminders_sent");
+        del("period_closes");
         del("signup_requests");
         del("certificates");
         del("proofs");
@@ -1405,8 +1418,11 @@ export function openStore(path = ":memory:") {
       const opening = Number(db.prepare("SELECT opening_cents FROM tenants WHERE id = ?").get(tenantId).opening_cents);
       const incomeMonth = income(from, to);
       const spentMonth = out("period = ?", period);
+      // Of what came in this month, how much paid fees of earlier months (the neighbours who pay November's in the first days of December).
+      const fromEarlier = Number(db.prepare(`SELECT COALESCE(SUM(d.amount_cents), 0) AS c FROM dues d JOIN payments p ON p.id = d.payment_id
+        WHERE d.tenant_id = ? AND p.tenant_id = ? AND p.status = 'assigned' AND p.paid_at >= ? AND p.paid_at < ? AND d.period < ?`).get(tenantId, tenantId, from, to, period).c);
       return {
-        period, incomeCents: incomeMonth, spentCents: spentMonth, monthBalanceCents: incomeMonth - spentMonth, byCategory,
+        period, incomeCents: incomeMonth, fromEarlierCents: fromEarlier, spentCents: spentMonth, monthBalanceCents: incomeMonth - spentMonth, byCategory,
         openingCents: opening, cashCents: opening + income("0000", to) - out("period <= ?", period),
       };
     }
@@ -1467,7 +1483,17 @@ export function openStore(path = ":memory:") {
       },
     };
 
-    return { tenantId, houses, aliases, concepts, dues, payments, proofs, team, recovery, signups, push, housePush, reminders, certificates, audit, payMethods, templates, passkeys: passkeysOf, expenses, books, reset, resetPreview, matchHouse, summary };
+    /** Months the treasurer closed by hand (the previous month stops being "still being paid" before the closing day). Reversible. */
+    const closes = {
+      list: () => new Set(db.prepare("SELECT period FROM period_closes WHERE tenant_id = ?").all(tenantId).map((r) => r.period)),
+      close(period, userId = null) {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error("El período debe ser AAAA-MM");
+        db.prepare("INSERT OR IGNORE INTO period_closes (tenant_id, period, closed_at, closed_by) VALUES (?, ?, ?, ?)").run(tenantId, period, nowIso(), userId);
+      },
+      reopen: (period) => void db.prepare("DELETE FROM period_closes WHERE tenant_id = ? AND period = ?").run(tenantId, period),
+    };
+
+    return { tenantId, closes, houses, aliases, concepts, dues, payments, proofs, team, recovery, signups, push, housePush, reminders, certificates, audit, payMethods, templates, passkeys: passkeysOf, expenses, books, reset, resetPreview, matchHouse, summary };
   }
 
   return { db, tenants, users, recoveryCodes, accessResets, invitations, certificates, passkeys, webauthnChallenges, operators, operatorSessions, settings, sessions, residentByToken, forTenant, close: () => db.close() };

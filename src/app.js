@@ -111,7 +111,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
       if (!tenant) { publicLimiter.fail(ip); return send(res, 404, notFoundPage()); }
       const ledger = store.forTenant(tenant.id);
       const asked = url.searchParams.get("mes");
-      const month = validPastPeriod(asked) ? asked : currentPeriod();
+      const month = validPastPeriod(asked) ? asked : closingOf(tenant, ledger).home;
       // Only totals and the expenses' text: never a resident, a house or a receipt file (those stay behind the personal links).
       return send(res, 200, transparenciaPage({
         tenant, token: pub[1], period: month, current: currentPeriod(), books: ledger.books(month), summary: ledger.summary(month),
@@ -199,7 +199,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
           return file ? sendExpenseFile(res, file) : send(res, 404, notFoundPage());
         }
         const asked = url.searchParams.get("mes");
-        const month = validPastPeriod(asked) ? asked : currentPeriod();
+        const month = validPastPeriod(asked) ? asked : closingOf(found.tenant, ledger).home;
         return send(res, 200, residentCuentasPage({
           ...found, token, period: month, current: currentPeriod(), books: ledger.books(month),
           expenses: ledger.expenses.list({ period: month }).filter((e) => !e.voided),
@@ -214,7 +214,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         if (!dues.some((d) => d.status === "pending")) return redirect(res, `/r/${token}`);
         return send(res, 200, residentPayPage({ ...found, tenant: { ...found.tenant, payMethods: ledger.payMethods.list() }, dues, token, proofs: ledger.proofs.listForHouse(found.house.id) }));
       }
-      return send(res, 200, residentPage({ ...found, dues, period: currentPeriod(), token, proofs: ledger.proofs.listForHouse(found.house.id), pushKey: notifier.publicKey(), pushOn: ledger.housePush.count(found.house.id) }));
+      return send(res, 200, residentPage({ ...found, dues, period: currentPeriod(), graceMonth: closingOf(found.tenant, ledger).graceMonth, token, proofs: ledger.proofs.listForHouse(found.house.id), pushKey: notifier.publicKey(), pushOn: ledger.housePush.count(found.house.id) }));
     }
 
     // ---- Everything below needs a fully signed-in treasurer ----
@@ -324,13 +324,29 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
     return send(res, 200, "ok", text);
   }
 
+  /**
+   * The closing window of a conjunto: during the first days of the month (its `closingDay`, else the server default) the previous
+   * month is still being paid and booked, unless the treasurer already closed it. `graceMonth` is that month while the window is open
+   * (its dues are "pending", not overdue); `home` is the month the panel and the accounts open on: the previous one only while it still
+   * has unpaid fees of active houses (a conjunto created on the 3rd, or one all paid up, opens on the current month).
+   */
+  function closingOf(tenant, ledger) {
+    const period = currentPeriod();
+    const prev = shiftPeriod(period, -1);
+    const closingDay = tenant.closingDay ?? config.closingDay ?? CLOSING_DAY;
+    const inWindow = homePeriod(new Date(), closingDay) !== period;
+    const closed = ledger.closes.list().has(prev);
+    const graceMonth = inWindow && !closed ? prev : null;
+    return { period, prev, closingDay, inWindow, closed, graceMonth, home: graceMonth && ledger.summary(prev).pendingCount > 0 ? prev : period };
+  }
+
   /** Estado de cuenta or paz y salvo of one house, for the resident (their link) or the treasurer. A certificate is only
    *  issued while the house has no overdue dues, and each one gets a code that /verificar can check. */
   function serveDocument(res, kind, { tenant, house, ledger, backHref, base, issuedBy, manifest }) {
     if (!house.active) return send(res, 404, notFoundPage());
     const today = bogotaDateTime(new Date().toISOString()).slice(0, 10);
     const all = ledger.dues.listForHouse(house.id);
-    const grouped = groupDebts(all.filter((d) => d.status === "pending"), [house], currentPeriod(), { dueDay: tenant.dueDay });
+    const grouped = groupDebts(all.filter((d) => d.status === "pending"), [house], currentPeriod(), { dueDay: tenant.dueDay, graceMonth: closingOf(tenant, ledger).graceMonth });
     const late = new Set((grouped[0]?.dues ?? []).filter((d) => d.late).map((d) => d.id));
     const rows = all.map((d) => ({ ...d, late: late.has(d.id) }));
     const sum = (list) => list.reduce((n, d) => n + d.amountCents, 0);
@@ -753,18 +769,17 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
       return { ...h, link, pushDevices: pushCounts.get(h.id) ?? 0 };
     });
     // Who owes what, across months: the sidebar badge, "Por cobrar", the dashboard and the payment form all read this.
-    const groups = groupDebts(ledger.dues.listPending(), houses, period, { dueDay: s.tenant.dueDay });
+    const closing = closingOf(s.tenant, ledger);
+    const home = closing.home; // the month Resumen and Cuentas open on
+    const groups = groupDebts(ledger.dues.listPending(), houses, period, { dueDay: s.tenant.dueDay, graceMonth: closing.graceMonth });
     const debts = { groups, totals: debtTotals(groups) };
-    // The month Resumen and Cuentas open on: the previous one during the first days of the month, but only while it still has unpaid fees
-    // (a conjunto created on the 3rd, or one that is all paid up, has nothing to register there and opens on the current month).
-    const closing = homePeriod(new Date(), config.closingDay ?? CLOSING_DAY);
-    const home = closing !== period && groups.some((g) => g.dues.some((d) => d.period === closing)) ? closing : period;
     // What the sidebar and tab bar show on every page.
     const base = {
       // `payMethods`, `templates`, `sender` and `monthlyCents` are what the WhatsApp messages are built from.
       tenant: {
         ...s.tenant, payMethods: ledger.payMethods.list(), templates: ledger.templates.all(), sender: s.user.name,
         monthlyCents: ledger.concepts.list().reduce((n, c) => n + c.amountCents, 0),
+        closingDefault: config.closingDay ?? CLOSING_DAY,
       }, user: s.user, csrf,
       badge: ledger.payments.countUnassigned() + ledger.proofs.countPending(), owing: groups.length, houseCount: houses.length,
       cuota: (() => { const m = ledger.concepts.list(); return m.length === 0 ? "" : m.length === 1 ? `${m[0].name} ${peso(m[0].amountCents)}` : `Cuota mensual ${peso(m.reduce((n, c) => n + c.amountCents, 0))}`; })(),
@@ -783,7 +798,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         dues: ledger.dues.listByPeriod(selected),
         unassigned: ledger.payments.listUnassigned(),
         proofs: ledger.proofs.listPending(),
-        houses, debts, current: period, home,
+        houses, debts, current: period, home, closing,
         prevPeriod: validPastPeriod(shiftPeriod(selected, -1)) ? shiftPeriod(selected, -1) : null,
         nextPeriod: selected < period ? shiftPeriod(selected, 1) : null,
         addable: lastPeriods(period, 13).slice(1).filter((m) => !months.includes(m)).slice(0, 6),
@@ -859,6 +874,7 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         preselect: url.searchParams.getAll("cuota"), all: url.searchParams.get("todas") === "1",
         q: String(url.searchParams.get("q") ?? "").trim().slice(0, 60),
         today: bogotaDateTime(new Date().toISOString()).slice(0, 10),
+        paidOn: /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("fecha") ?? "") ? url.searchParams.get("fecha") : "",
       }));
     }
 
@@ -1159,9 +1175,13 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         };
         const openDay = day("desde");
         const dueDay = day("hasta");
+        // Until which day of the month the previous month is still being paid and booked: 0 = never, empty = the usual (server default).
+        const rawClose = String(form.get("cierre") ?? "").trim();
+        const closingDay = rawClose === "" ? null : Number(rawClose);
         if (Number.isNaN(openDay) || Number.isNaN(dueDay) || (openDay != null && dueDay != null && dueDay < openDay)) return redirect(res, ajustesUrl("fechasbad"));
-        store.tenants.setDates(s.tenant.id, { openDay, dueDay });
-        audit("ajustes", `Cambió las fechas de pago: del ${openDay ?? "—"} al ${dueDay ?? "—"}`);
+        if (closingDay != null && !(Number.isInteger(closingDay) && closingDay >= 0 && closingDay <= 28)) return redirect(res, ajustesUrl("fechasbad"));
+        store.tenants.setDates(s.tenant.id, { openDay, dueDay, closingDay });
+        audit("ajustes", `Cambió las fechas de pago: del ${openDay ?? "—"} al ${dueDay ?? "—"}, el mes anterior se sigue cobrando ${closingDay === 0 ? "ningún día" : `hasta el ${closingDay ?? "10 (habitual)"}`}`);
         return redirect(res, ajustesUrl("fechas"));
       }
 
@@ -1242,6 +1262,21 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         } catch { return redirect(res, ajustesUrl("eqbad")); }
       }
 
+      // Closing a month by hand (before the closing day): its unpaid fees become overdue and the panel opens on the current month.
+      if (path === "/panel/mes/cerrar" || path === "/panel/mes/reabrir") {
+        const c = closingOf(s.tenant, ledger);
+        if (String(form.get("mes") ?? "") !== c.prev || !c.inWindow) return redirect(res, "/panel?m=mesbad");
+        if (path.endsWith("/cerrar")) {
+          const unpaid = ledger.summary(c.prev).pendingCount;
+          ledger.closes.close(c.prev, s.user.id);
+          audit("cuotas", `Cerró el mes de ${periodLabel(c.prev).toLowerCase()} (${unpaid} cuota${unpaid === 1 ? "" : "s"} sin pagar pasan a atrasadas)`);
+          return redirect(res, "/panel?m=mescerrado");
+        }
+        ledger.closes.reopen(c.prev);
+        audit("cuotas", `Reabrió el mes de ${periodLabel(c.prev).toLowerCase()}`);
+        return redirect(res, "/panel?m=mesabierto");
+      }
+
       if (path === "/panel/cuotas/generar") {
         const asked = String(form.get("mes") ?? "") || period;
         if (!validPastPeriod(asked)) return redirect(res, "/panel?m=mesbad");
@@ -1280,7 +1315,11 @@ export function createApp({ config, store, pushSend = sendPush, notifier = creat
         });
         notifyConfirmed(s.tenant.id, recorded.paymentId);
         audit("pagos", `Registró un pago de ${peso(recorded.amountCents)} de ${houseTag(houseId)} (${MANUAL_LABELS[String(form.get("medio") ?? "cash")] ?? "otro"})${form.get("comprobante") ? ", con comprobante" : ""}`, { type: "pago", id: recorded.paymentId });
-        return redirect(res, "/panel/cobros?m=manual");
+        // Many payments arrive together in the first days of the month: while somebody still owes, go back to the list of who to
+        // register next (keeping the date just used); when nobody does, to Por cobrar.
+        const paidDay = paidAt.slice(0, 10);
+        return redirect(res, groupDebts(ledger.dues.listPending(), houses, period).length
+          ? `/panel/pagos/nuevo?m=manual&fecha=${paidDay}` : "/panel/cobros?m=manual");
       }
 
       if (path === "/panel/casas/importar") {

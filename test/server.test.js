@@ -827,7 +827,7 @@ test("pago manual: varios meses de una vez, con medio, fecha y nota; aparece en 
   body.append("cuota", dues[0].id);
   body.append("cuota", dues[1].id);
   const ok = await post(`${s.base}/panel/pagos/nuevo`, body, { ...FORM, cookie });
-  assert.match(ok.headers.get("location"), /\/panel\/cobros\?m=manual/, "vuelve a la lista de quién aún debe");
+  assert.match(ok.headers.get("location"), /\/panel\/pagos\/nuevo\?m=manual&fecha=\d{4}-\d{2}-\d{2}/, "vuelve a elegir quién sigue (aún hay quien debe), con la misma fecha");
 
   const after = s.A.dues.listForHouse(s.a14.house.id).sort((a, b) => a.period.localeCompare(b.period));
   assert.deepEqual(after.map((d) => d.status), ["paid", "paid", "pending"]);
@@ -878,7 +878,7 @@ test("pago manual: valida fecha, cuotas y medio, y no toca nada de otro conjunto
   assert.ok(untouched(), "ningún intento fallido dejó nada a medias");
   assert.equal(s.A.payments.list().total + s.B.payments.list().total, 0);
 
-  assert.match((await go({ casa: s.a14.house.id, cuota: mine, medio: "other", nota: "x".repeat(500) })).headers.get("location"), /m=manual$/);
+  assert.match((await go({ casa: s.a14.house.id, cuota: mine, medio: "other", nota: "x".repeat(500) })).headers.get("location"), /m=manual(&|$)/);
   assert.equal(s.A.payments.list().rows[0].note.length, 120, "la nota se recorta");
 }));
 
@@ -1491,7 +1491,7 @@ test("comprobante: el residente lo sube, el tesorero lo ve y lo confirma al regi
   const pay = new URLSearchParams({ _csrf: csrf, casa: s.a14.house.id, medio: "transfer", fecha: `${currentPeriod()}-01`, comprobante: pf.id });
   pay.append("cuota", due.id);
   const paid = await post(`${s.base}/panel/pagos/nuevo`, pay, { ...FORM, cookie });
-  assert.match(paid.headers.get("location"), /m=manual$/);
+  assert.match(paid.headers.get("location"), /m=manual(&|$)/);
   assert.equal(s.A.proofs.meta(pf.id).status, "accepted");
   const paymentId = s.A.proofs.meta(pf.id).paymentId;
   assert.match(await (await fetch(`${s.base}/panel/pagos`, { headers: { cookie } })).text(), /Ver comprobante/);
@@ -1879,7 +1879,7 @@ test("bitácora: queda anotado quién hizo qué, sin secretos, con filtros, aisl
   assert.ok(texts.includes("Dio de alta otra vez la casa 03"));
   assert.ok(texts.includes("Guardó el secreto de pagoradar"));
   assert.ok(texts.includes("Cambió su contraseña"));
-  assert.ok(texts.includes("Cambió las fechas de pago: del 1 al 10"));
+  assert.ok(texts.some((t) => t.startsWith("Cambió las fechas de pago: del 1 al 10")));
   assert.ok(texts.includes("Invitó a pedro@ejemplo.com al equipo"));
   assert.ok(texts.some((t) => /^Registró un gasto de \$1\.200\.000: Pago del vigilante \(Vigilancia\)/.test(t)));
   assert.ok(texts.includes("Inició sesión"));
@@ -3533,4 +3533,90 @@ test("homePeriod: la ventana de cierre en hora de Colombia", () => {
   assert.equal(at("2027-01-01T05:00:00Z", 10), "2026-12");   // 1 ene 00:00 en Colombia: ventana de cierre de diciembre
   assert.equal(at("2027-01-11T05:00:00Z", 10), "2027-01");   // día 11 de enero
   assert.equal(at("2026-12-01T12:00:00Z", 0), "2026-12");    // 0 = sin ventana
+});
+
+test("cierre de mes: día propio por conjunto, cerrar y reabrir a mano, y la cuota del mes anterior no es atrasada mientras tanto", async () => {
+  const now = currentPeriod(), prev = shiftPeriod(now, -1);
+  await withServer(async ({ base, a, b, store }) => {
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const cookie = login.cookie;
+    const get = async (path) => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+    const post = async (path, fields) => form(`${base}${path}`, { _csrf: await csrfOf(base, cookie), ...fields }, cookie);
+    const ledger = store.forTenant(a.id);
+    ledger.dues.generateForHouse(ledger.houses.list()[0].id, prev);
+
+    // The conjunto sets its own closing day (empty = the usual one, 0 = off) and it is audited.
+    assert.match((await post("/panel/ajustes/fechas", { desde: "1", hasta: "10", cierre: "40" })).headers.get("location"), /m=fechasbad/);
+    assert.match((await post("/panel/ajustes/fechas", { desde: "1", hasta: "10", cierre: "31" })).headers.get("location"), /m=fechasbad/);
+    assert.match((await post("/panel/ajustes/fechas", { desde: "1", hasta: "10", cierre: "28" })).headers.get("location"), /m=fechas$/);
+    assert.equal(store.tenants.get(a.id).closingDay, 28);
+    assert.ok(store.forTenant(a.id).audit.list().rows.some((e) => /el mes anterior se sigue cobrando hasta el 28/.test(e.summary)));
+    // Another conjunto is not touched.
+    assert.equal(store.tenants.get(b.id).closingDay, null);
+  }, { extraConfig: { closingDay: 31 } });
+
+  await withServer(async ({ base, a, store }) => {
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const cookie = login.cookie;
+    const get = async (path) => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+    const post = async (path, fields) => form(`${base}${path}`, { _csrf: await csrfOf(base, cookie), ...fields }, cookie);
+    const ledger = store.forTenant(a.id);
+    ledger.dues.generateForHouse(ledger.houses.list()[0].id, prev);
+
+    // Inside the window the previous month is "pendiente", not "atrasada".
+    const cobros = await get("/panel/cobros");
+    assert.doesNotMatch(cobros, /<span class="pill bad"><i><\/i>Atrasada/);
+    assert.doesNotMatch(cobros, /mchip bad/);
+    assert.match(await get("/panel"), /Ya registré todo: cerrar/);
+
+    // Only the previous month can be closed.
+    assert.match((await post("/panel/mes/cerrar", { mes: now })).headers.get("location"), /m=mesbad/);
+    assert.match((await post("/panel/mes/cerrar", { mes: prev })).headers.get("location"), /m=mescerrado/);
+    assert.ok(ledger.closes.list().has(prev));
+    // Closed: its unpaid fee is overdue, and the panel opens on the current month with a way to reopen it.
+    const home = await get("/panel");
+    assert.doesNotMatch(home, /Sigues en/);
+    assert.match(await get("/panel/cobros"), /mchip bad/, "cerrado: el mes sin pagar se ve atrasado");
+    const old = await get(`/panel?mes=${prev}`);
+    assert.match(old, /Reabrir/);
+    assert.match((await post("/panel/mes/reabrir", { mes: prev })).headers.get("location"), /m=mesabierto/);
+    assert.ok(!ledger.closes.list().has(prev));
+    assert.match(await get("/panel"), /Sigues en/);
+    // Both are in the audit log, without anything secret.
+    const texts = ledger.audit.list().rows.map((e) => e.summary);
+    assert.ok(texts.some((t) => /^Cerró el mes de /.test(t)) && texts.some((t) => /^Reabrió el mes de /.test(t)));
+  }, { extraConfig: { closingDay: 31 } });
+
+  // A conjunto's own closing day wins over the server's, and 0 turns the window off for it.
+  await withServer(async ({ base, a, store }) => {
+    store.tenants.setDates(a.id, { openDay: null, dueDay: null, closingDay: 0 });
+    const ledger = store.forTenant(a.id);
+    ledger.dues.generateForHouse(ledger.houses.list()[0].id, prev);
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const home = await (await fetch(`${base}/panel`, { headers: { cookie: login.cookie } })).text();
+    assert.doesNotMatch(home, /Sigues en/);
+  }, { extraConfig: { closingDay: 31 } });
+});
+
+test("pagar otra casa: tras registrar un pago, si queda quien deba vuelve a elegir con la misma fecha; si no, a Por cobrar", async () => {
+  await withServer(async ({ base, a, store }) => {
+    const login = await signIn(base, "marta@ejemplo.com", "clave-de-marta");
+    const cookie = login.cookie;
+    const ledger = store.forTenant(a.id);
+    ledger.dues.generate(currentPeriod());
+    const houses = ledger.houses.list();
+    const today = bogotaDateTime(new Date().toISOString()).slice(0, 10);
+    const dueOf = (h) => ledger.dues.listForHouse(h.id).find((d) => d.status === "pending").id;
+    const pay = async (h) => form(`${base}/panel/pagos/nuevo`, { _csrf: await csrfOf(base, cookie), casa: h.id, cuota: dueOf(h), medio: "cash", fecha: today }, cookie);
+    const first = await pay(houses[0]);
+    assert.equal(first.headers.get("location"), `/panel/pagos/nuevo?m=manual&fecha=${today}`);
+    const page = await (await fetch(`${base}${first.headers.get("location")}`, { headers: { cookie } })).text();
+    assert.match(page, /Pago registrado/);
+    // The date used is kept on the next form.
+    const form2 = await (await fetch(`${base}/panel/pagos/nuevo?casa=${houses[1].id}&fecha=${today}`, { headers: { cookie } })).text();
+    assert.match(form2, new RegExp(`name="fecha" value="${today}"`));
+    // The last one to pay: nobody owes any more, so it goes to Por cobrar.
+    const last = await pay(houses[1]);
+    assert.match(last.headers.get("location"), /^\/panel\/cobros\?m=manual$/);
+  });
 });
