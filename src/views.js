@@ -593,7 +593,7 @@ const panelHref = ({ mes, f, current }) => {
 };
 
 export function panelPage(args) {
-  const { tenant, user, csrf, flash, summary, dues, unassigned, proofs = [], houses, recent = [], filter = "", current, prevPeriod, nextPeriod, debts, addable = [] } = args;
+  const { tenant, user, csrf, flash, summary, dues, unassigned, proofs = [], houses, recent = [], filter = "", current, home = current, prevPeriod, nextPeriod, debts, addable = [] } = args;
   const { groups, totals } = debts;
   const byHouse = new Map(groups.map((g) => [g.house.id, g]));
   const selected = summary.period;
@@ -624,15 +624,16 @@ export function panelPage(args) {
     </div>
     <div class="head-actions">
       <nav class="monthnav" aria-label="Elegir mes">
-        ${prevPeriod ? html`<a class="mn-btn" href="${panelHref({ mes: prevPeriod, f: filter, current })}" aria-label="Mes anterior: ${periodLabel(prevPeriod)}">${icon("back", 18, 2.4)}</a>` : html`<span class="mn-btn off" aria-hidden="true">${icon("back", 18, 2.4)}</span>`}
+        ${prevPeriod ? html`<a class="mn-btn" href="${panelHref({ mes: prevPeriod, f: filter, current: home })}" aria-label="Mes anterior: ${periodLabel(prevPeriod)}">${icon("back", 18, 2.4)}</a>` : html`<span class="mn-btn off" aria-hidden="true">${icon("back", 18, 2.4)}</span>`}
         <span class="mn-label">${icon("calendar", 18)}${periodLabel(selected)}</span>
-        ${nextPeriod ? html`<a class="mn-btn" href="${panelHref({ mes: nextPeriod, f: filter, current })}" aria-label="Mes siguiente: ${periodLabel(nextPeriod)}">${icon("next", 18, 2.4)}</a>` : html`<span class="mn-btn off" aria-hidden="true">${icon("next", 18, 2.4)}</span>`}
+        ${nextPeriod ? html`<a class="mn-btn" href="${panelHref({ mes: nextPeriod, f: filter, current: home })}" aria-label="Mes siguiente: ${periodLabel(nextPeriod)}">${icon("next", 18, 2.4)}</a>` : html`<span class="mn-btn off" aria-hidden="true">${icon("next", 18, 2.4)}</span>`}
       </nav>
       <a class="btn" href="/panel/pagos/nuevo">+ Registrar pago</a>
     </div>
   </header>
   ${flashBox(flash)}
-  ${selected !== current ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(selected)}. <a href="/panel">Volver a este mes</a></p>` : ""}
+  ${selected !== home ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(selected)}. <a href="/panel">Volver a ${periodLabel(home)}</a></p>`
+    : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando y registrando esas cuotas. <a href="${panelHref({ mes: current, f: filter, current: home })}">Ver ${periodLabel(current)}</a></p>` : ""}
 
   ${showSteps
     ? html`<section class="card steps-card" aria-label="Primeros pasos">
@@ -735,7 +736,7 @@ export function panelPage(args) {
       <div class="row wrap">
         <h2>Casas · ${periodLabel(selected).split(" ")[0]}</h2>
         <div class="chips" role="group" aria-label="Filtrar casas">
-          ${FILTERS.map((f) => html`<a class="chip-filter" href="${panelHref({ mes: selected, f: f.key, current })}"${f.key === filter ? raw(' aria-current="true"') : ""}>${f.label} ${dues.filter(f.test).length}</a>`)}
+          ${FILTERS.map((f) => html`<a class="chip-filter" href="${panelHref({ mes: selected, f: f.key, current: home })}"${f.key === filter ? raw(' aria-current="true"') : ""}>${f.label} ${dues.filter(f.test).length}</a>`)}
         </div>
       </div>
       ${dues.length === 0
@@ -1505,7 +1506,7 @@ const categoryBars = (books) => books.byCategory.length
 
 /** The treasurer's accounts: what came in, what went out, with the receipts, and who may see it. */
 export function cuentasPage(args) {
-  const { tenant, csrf, flash, period, current, books, expenses, categories, today, prev, next, publicLink } = args;
+  const { tenant, csrf, flash, period, current, home = current, books, expenses, categories, today, prev, next, publicLink } = args;
   const text = accountsText(tenant, period, books);
   return panelLayout("Cuentas", { ...args, active: "cuentas" }, html`
   <div class="head">
@@ -1513,7 +1514,8 @@ export function cuentasPage(args) {
     <div class="head-actions">${monthNav("/panel/cuentas", period, prev, next)}</div>
   </div>
   ${flashBox(flash)}
-  ${period !== current ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(period)}. <a href="/panel/cuentas">Volver a este mes</a></p>` : ""}
+  ${period !== home ? html`<p class="flash info" role="status">Estás viendo ${periodLabel(period)}. <a href="/panel/cuentas">Volver a ${periodLabel(home)}</a></p>`
+    : home !== current ? html`<p class="flash info" role="status">Sigues en ${periodLabel(home)} porque aún se están pagando esas cuotas. <a href="/panel/cuentas?mes=${current}">Ver ${periodLabel(current)}</a></p>` : ""}
 
   ${booksHero(books, period)}
 
@@ -1558,8 +1560,8 @@ export function cuentasPage(args) {
         <label>Fecha en que pagaste<input type="date" name="fecha" value="${today}" max="${today}" required></label>
         <label>¿De qué mes es?
           <select name="mes_gasto">
-            <option value="">Del mes de la fecha</option>
-            ${lastPeriods(current, 6).map((m) => html`<option value="${m}">Gasto de ${periodLabel(m)}</option>`)}
+            <option value=""${home === current ? "" : raw(" hidden")}>Del mes de la fecha</option>
+            ${lastPeriods(current, 6).map((m) => html`<option value="${m}"${home !== current && m === home ? raw(" selected") : ""}>Gasto de ${periodLabel(m)}</option>`)}
           </select>
         </label>
       </div>
